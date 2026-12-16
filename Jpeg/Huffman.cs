@@ -99,6 +99,7 @@ public partial class Decoder
     /// </summary>
     internal void ProcessDHT(int n)
     {
+        Span<int> nCodes = stackalloc int[Huffman.MaxCodeLength];
         while (n > 0)
         {
             if (n < 17) throw new FormatErrorException("DHT has wrong length");
@@ -113,7 +114,6 @@ public partial class Decoder
 
             // Read nCodes
             h.NCodes = 0;
-            var nCodes = new int[Huffman.MaxCodeLength];
             for (int i = 0; i < nCodes.Length; i++)
             {
                 nCodes[i] = _tmp[i + 1];

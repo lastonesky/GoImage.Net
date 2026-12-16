@@ -115,10 +115,40 @@ public static class ColorModels
 public class Palette : List<IColor>, IModel
 {
     private byte[]? _cache;
-    private uint _cacheKey;
+    private int _cacheVersion = -1;
+    private bool _cacheIsOpaque;
+    private int _version;
 
     public Palette() : base() { }
     public Palette(IEnumerable<IColor> collection) : base(collection) { }
+
+    // Hide the mutating List members so the lookup cache can be invalidated.
+    // All mutations in this codebase go through the concrete Palette type.
+    public new IColor this[int index]
+    {
+        get => base[index];
+        set { base[index] = value; _version++; }
+    }
+    public new void Add(IColor item) { base.Add(item); _version++; }
+    public new void AddRange(IEnumerable<IColor> collection) { base.AddRange(collection); _version++; }
+    public new void Insert(int index, IColor item) { base.Insert(index, item); _version++; }
+    public new void InsertRange(int index, IEnumerable<IColor> collection) { base.InsertRange(index, collection); _version++; }
+    public new bool Remove(IColor item) { bool r = base.Remove(item); if (r) _version++; return r; }
+    public new int RemoveAll(Predicate<IColor> match) { int n = base.RemoveAll(match); if (n > 0) _version++; return n; }
+    public new void RemoveAt(int index) { base.RemoveAt(index); _version++; }
+    public new void RemoveRange(int index, int count) { base.RemoveRange(index, count); _version++; }
+    public new void Clear() { base.Clear(); _version++; }
+    public new void Reverse() { base.Reverse(); _version++; }
+    public new void Sort() { base.Sort(); _version++; }
+    public new void Sort(IComparer<IColor>? comparer) { base.Sort(comparer); _version++; }
+    public new void Sort(Comparison<IColor> comparison) { base.Sort(comparison); _version++; }
+    public new void Sort(int index, int count, IComparer<IColor>? comparer) { base.Sort(index, count, comparer); _version++; }
+
+    /// <summary>
+    /// Invalidates the internal color lookup cache. Call this if the palette is
+    /// mutated through a base <see cref="List{IColor}"/> or interface reference.
+    /// </summary>
+    public void InvalidateCache() => _version++;
 
     public IColor Convert(IColor c)
     {
@@ -126,34 +156,105 @@ public class Palette : List<IColor>, IModel
         return this[Index(c)];
     }
 
+    /// <summary>
+    /// Index of the closest palette color. Typed overload avoids boxing the
+    /// Color.RGBA struct on the per-pixel quantization path.
+    /// </summary>
+    public int Index(RGBA c)
+    {
+        uint r = c.R; r |= r << 8;
+        uint g = c.G; g |= g << 8;
+        uint b = c.B; b |= b << 8;
+        uint a = c.A; a |= a << 8;
+        return IndexCore(r, g, b, a);
+    }
+
     public int Index(IColor c)
     {
         var (cr, cg, cb, ca) = c.GetRGBA();
-        
-        // If it's a small palette (like GIF), use a 15-bit RGB lookup table.
+        return IndexCore(cr, cg, cb, ca);
+    }
+
+    private int IndexCore(uint cr, uint cg, uint cb, uint ca)
+    {
+        // The 15-bit LUT assumes fully opaque entries and ignores alpha, so it is
+        // only valid when every palette color is opaque. Transparent palettes (GIF)
+        // must use the exact linear search that accounts for alpha.
         if (Count > 0 && Count <= 256)
         {
-            if (_cache == null || _cacheKey != (uint)Count)
+            // _cacheVersion starts at -1 so the first lookup always builds the
+            // cache state, even when the palette is not opaque (in which case
+            // no LUT is allocated and the opaque check must not be repeated on
+            // every subsequent lookup).
+            if (_cacheVersion != _version)
+                RebuildCache();
+            if (_cacheIsOpaque)
             {
-                _cache = new byte[32768];
-                for (int i = 0; i < 32768; i++)
-                {
-                    int r = (i >> 10) & 0x1F;
-                    int g = (i >> 5) & 0x1F;
-                    int b = i & 0x1F;
-                    // Scale 5-bit to 16-bit
-                    uint r16 = (uint)(r << 11) | (uint)(r << 6) | (uint)(r << 1);
-                    uint g16 = (uint)(g << 11) | (uint)(g << 6) | (uint)(g << 1);
-                    uint b16 = (uint)(b << 11) | (uint)(b << 6) | (uint)(b << 1);
-                    _cache[i] = (byte)IndexLinear(r16, g16, b16, 0xffff);
-                }
-                _cacheKey = (uint)Count;
+                int ci = ((int)(cr >> 11) << 10) | ((int)(cg >> 11) << 5) | (int)(cb >> 11);
+                return _cache![ci];
             }
-            int ci = ((int)(cr >> 11) << 10) | ((int)(cg >> 11) << 5) | (int)(cb >> 11);
-            return _cache[ci];
         }
 
         return IndexLinear(cr, cg, cb, ca);
+    }
+
+    /// <summary>
+    /// Recomputes opacity and, for opaque palettes of at most 256 entries,
+    /// rebuilds the 15-bit RGB lookup table. Kept out of the per-pixel path so
+    /// the stack-allocated palette snapshot is not part of that method's frame.
+    /// </summary>
+    private void RebuildCache()
+    {
+        int n = Count;
+        bool opaque = true;
+        for (int i = 0; i < n; i++)
+        {
+            var (_, _, _, pa) = base[i].GetRGBA();
+            if (pa != 0xffff) { opaque = false; break; }
+        }
+        _cacheIsOpaque = opaque;
+        if (opaque)
+        {
+            if (_cache == null || _cache.Length != 32768)
+                _cache = new byte[32768];
+            // Snapshot the palette as 16-bit RGB so the 32768-entry LUT build
+            // avoids interface dispatch per entry.
+            Span<uint> pr = stackalloc uint[256];
+            Span<uint> pg = stackalloc uint[256];
+            Span<uint> pb = stackalloc uint[256];
+            for (int i = 0; i < n; i++)
+            {
+                var (r, g, b, _) = base[i].GetRGBA();
+                pr[i] = r; pg[i] = g; pb[i] = b;
+            }
+            var lut = _cache!;
+            for (int ci = 0; ci < 32768; ci++)
+            {
+                int r5 = (ci >> 10) & 0x1F;
+                int g5 = (ci >> 5) & 0x1F;
+                int b5 = ci & 0x1F;
+                // Scale 5-bit to 16-bit
+                uint r16 = (uint)((r5 << 11) | (r5 << 6) | (r5 << 1));
+                uint g16 = (uint)((g5 << 11) | (g5 << 6) | (g5 << 1));
+                uint b16 = (uint)((b5 << 11) | (b5 << 6) | (b5 << 1));
+                int best = 0;
+                uint bestSum = uint.MaxValue;
+                for (int i = 0; i < n; i++)
+                {
+                    uint sum = ColorUtil.SqDiff(r16, pr[i]) +
+                               ColorUtil.SqDiff(g16, pg[i]) +
+                               ColorUtil.SqDiff(b16, pb[i]);
+                    if (sum < bestSum)
+                    {
+                        best = i;
+                        bestSum = sum;
+                        if (sum == 0) break;
+                    }
+                }
+                lut[ci] = (byte)best;
+            }
+        }
+        _cacheVersion = _version;
     }
 
     private int IndexLinear(uint cr, uint cg, uint cb, uint ca)

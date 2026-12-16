@@ -27,42 +27,43 @@ public static class GifWriter
         EncodeWithPalette(w, img, palette);
     }
 
+    private static readonly byte[] GifHeader = System.Text.Encoding.ASCII.GetBytes("GIF89a");
+
     private static void EncodeWithPalette(Stream w, IImage img, Palette palette)
     {
         var b = img.Bounds();
         int width = b.Dx();
         int height = b.Dy();
 
-        // Ensure palette has exactly 256 entries.
-        if (palette.Count < 256)
+        // The GIF global color table is always 256 entries: pad or truncate.
+        if (palette.Count != 256)
         {
-            var padded = new Palette(palette);
-            while (padded.Count < 256)
-                padded.Add(new GoImage.Color.RGBA(0, 0, 0, 255));
-            palette = padded;
+            var normalized = new Palette();
+            int n = Math.Min(palette.Count, 256);
+            for (int i = 0; i < n; i++)
+                normalized.Add(palette[i]);
+            while (normalized.Count < 256)
+                normalized.Add(new GoImage.Color.RGBA(0, 0, 0, 255));
+            palette = normalized;
         }
 
-        // Header
-        w.Write(System.Text.Encoding.ASCII.GetBytes("GIF89a"));
-
-        // Logical Screen Descriptor
-        byte[] lsd = new byte[7];
-        BinaryPrimitives.WriteUInt16LittleEndian(lsd.AsSpan(0, 2), (ushort)width);
-        BinaryPrimitives.WriteUInt16LittleEndian(lsd.AsSpan(2, 2), (ushort)height);
-
-        lsd[4] = 0x80 | 7; // Has global palette, 256 colors (2^(7+1))
-        lsd[5] = 0; // Background color index
-        lsd[6] = 0; // Pixel aspect ratio
-        w.Write(lsd);
-
-        // Global Palette
+        // Header + Logical Screen Descriptor + Global Color Table in one write.
+        byte[] header = new byte[13 + 768];
+        GifHeader.CopyTo(header, 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(6, 2), (ushort)width);
+        BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(8, 2), (ushort)height);
+        header[10] = 0x80 | 7; // Has global palette, 256 colors (2^(7+1))
+        header[11] = 0; // Background color index
+        header[12] = 0; // Pixel aspect ratio
         for (int i = 0; i < 256; i++)
         {
             var (r, g, b1, _) = palette[i].GetRGBA();
-            w.WriteByte((byte)(r >> 8));
-            w.WriteByte((byte)(g >> 8));
-            w.WriteByte((byte)(b1 >> 8));
+            int o = 13 + i * 3;
+            header[o] = (byte)(r >> 8);
+            header[o + 1] = (byte)(g >> 8);
+            header[o + 2] = (byte)(b1 >> 8);
         }
+        w.Write(header, 0, header.Length);
 
         // Quantize image to palette
         var paletted = Paletted.NewPaletted(b, palette);
@@ -102,7 +103,13 @@ public static class GifWriter
         private int _nextCode;
         private int _maxCode;
 
-        private readonly int[] _hashTable = new int[5003]; // Prime size for hashing
+        // key = (ent << 8) | c occupies 20 bits (ent up to 12 bits, c 8 bits).
+        // Packing key and nextCode into a single int overflows and arithmetic
+        // right-shift sign-extends, corrupting lookups. Keep them separate:
+        // _hashKey stores key+1 (0 means empty), _hashVal stores the code.
+        private const int HashSize = 5003; // Prime size for hashing
+        private readonly int[] _hashKey = new int[HashSize];
+        private readonly int[] _hashVal = new int[HashSize];
 
         public LzwEncoder(int litWidth)
         {
@@ -117,7 +124,7 @@ public static class GifWriter
             _codeSize = _litWidth + 1;
             _nextCode = _eofCode + 1;
             _maxCode = (1 << _codeSize);
-            Array.Fill(_hashTable, -1);
+            Array.Clear(_hashKey);
         }
 
         public void Encode(Stream w, byte[] data)
@@ -132,18 +139,18 @@ public static class GifWriter
                 {
                     int c = data[i];
                     int key = (ent << 8) | c;
-                    int hash = (key % 5003);
+                    int hash = (key % HashSize);
                     int offset = 1;
 
                     int nextEnt = -1;
-                    while (_hashTable[hash] != -1)
+                    while (_hashKey[hash] != 0)
                     {
-                        if ((_hashTable[hash] >> 12) == key)
+                        if (_hashKey[hash] - 1 == key)
                         {
-                            nextEnt = _hashTable[hash] & 0xFFF;
+                            nextEnt = _hashVal[hash];
                             break;
                         }
-                        hash = (hash + offset) % 5003;
+                        hash = (hash + offset) % HashSize;
                     }
 
                     if (nextEnt != -1)
@@ -156,7 +163,8 @@ public static class GifWriter
                         
                         if (_nextCode < 4096)
                         {
-                            _hashTable[hash] = (key << 12) | _nextCode;
+                            _hashKey[hash] = key + 1;
+                            _hashVal[hash] = _nextCode;
                             _nextCode++;
                             
                             if (_nextCode > _maxCode && _codeSize < 12)

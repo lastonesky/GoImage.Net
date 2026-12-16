@@ -184,9 +184,8 @@ internal class PngDecoder
 
     private void VerifyChecksum()
     {
-        byte[] crcBytes = new byte[4];
-        _r.ReadExactly(crcBytes);
-        uint expected = BinaryPrimitives.ReadUInt32BigEndian(crcBytes);
+        _r.ReadExactly(_tmp, 0, 4);
+        uint expected = BinaryPrimitives.ReadUInt32BigEndian(_tmp.AsSpan(0, 4));
         uint actual = CrcSum32();
         if (expected != actual)
             throw new FormatException("png: invalid checksum");
@@ -376,8 +375,7 @@ internal class PngDecoder
             // Read next chunk header (length + type)
             _r.ReadExactly(_tmp, 0, 8);
             _idatLength = BinaryPrimitives.ReadUInt32BigEndian(_tmp.AsSpan(0, 4));
-            string chunkType = Encoding.ASCII.GetString(_tmp, 4, 4);
-            if (chunkType != "IDAT")
+            if (_tmp[4] != 'I' || _tmp[5] != 'D' || _tmp[6] != 'A' || _tmp[7] != 'T')
                 throw new FormatException("png: not enough pixel data");
             CrcReset();
             CrcWrite(_tmp, 4, 4); // CRC covers chunk type
@@ -1092,15 +1090,14 @@ internal class PngDecoder
                 break;
 
             default:
-                // Unknown chunk type — skip over it.
+                // Unknown chunk type — skip over it using the shared scratch buffer.
                 if (length > 0x7fffffff)
                     throw new FormatException($"png: Bad chunk length: {length}");
-                byte[] ignored = new byte[4096];
                 while (length > 0)
                 {
-                    int toRead = (int)Math.Min(length, (uint)ignored.Length);
-                    _r.ReadExactly(ignored, 0, toRead);
-                    CrcWrite(ignored, 0, toRead);
+                    int toRead = (int)Math.Min(length, (uint)_tmp.Length);
+                    _r.ReadExactly(_tmp, 0, toRead);
+                    CrcWrite(_tmp, 0, toRead);
                     length -= (uint)toRead;
                 }
                 VerifyChecksum();

@@ -45,16 +45,24 @@ public static class PngWriter
                 byte[] row = ArrayPool<byte>.Shared.Rent(rowSize);
                 try
                 {
+                    var rgbaImg = img as GoImage.Image.RGBA;
+                    var nrgbaImg = img as GoImage.Image.NRGBA;
                     for (int y = b.Min.Y; y < b.Max.Y; y++)
                     {
                         row[0] = 0; // Filter type: None
                         var rowSpan = row.AsSpan(1, width * 4);
 
-                        if (img is GoImage.Image.RGBA rgbaImg)
+                        if (rgbaImg != null)
                         {
-                            var srcRow = rgbaImg.GetRowSpan(y);
-                            var dstRow = MemoryMarshal.Cast<byte, Color.RGBA>(rowSpan);
-                            srcRow.CopyTo(dstRow);
+                            // PNG stores non-premultiplied RGBA while image.RGBA is
+                            // premultiplied, so semi-transparent pixels must be
+                            // un-premultiplied before writing.
+                            WriteRGBARow(rowSpan, rgbaImg, y);
+                        }
+                        else if (nrgbaImg != null)
+                        {
+                            var srcRow = nrgbaImg.GetRowSpan(y);
+                            MemoryMarshal.Cast<Color.NRGBA, byte>(srcRow).CopyTo(rowSpan);
                         }
                         else
                         {
@@ -82,6 +90,42 @@ public static class PngWriter
         WriteChunk(w, "IEND", Array.Empty<byte>());
     }
 
+    /// <summary>
+    /// Writes one row of premultiplied RGBA pixels as the non-premultiplied RGBA
+    /// bytes required by PNG. Opaque pixels pass through unchanged.
+    /// </summary>
+    private static void WriteRGBARow(Span<byte> dst, GoImage.Image.RGBA img, int y)
+    {
+        var src = img.GetRowSpan(y);
+        for (int x = 0; x < src.Length; x++)
+        {
+            var p = src[x];
+            int o = x * 4;
+            if (p.A == 0xff)
+            {
+                dst[o] = p.R;
+                dst[o + 1] = p.G;
+                dst[o + 2] = p.B;
+                dst[o + 3] = 0xff;
+            }
+            else if (p.A == 0)
+            {
+                dst[o] = 0;
+                dst[o + 1] = 0;
+                dst[o + 2] = 0;
+                dst[o + 3] = 0;
+            }
+            else
+            {
+                uint a = p.A; a |= a << 8;
+                uint r = p.R; r |= r << 8; dst[o] = (byte)(((r * 0xffffu) / a) >> 8);
+                uint g = p.G; g |= g << 8; dst[o + 1] = (byte)(((g * 0xffffu) / a) >> 8);
+                uint b = p.B; b |= b << 8; dst[o + 2] = (byte)(((b * 0xffffu) / a) >> 8);
+                dst[o + 3] = p.A;
+            }
+        }
+    }
+
     private class IdatWriter : Stream
     {
         private readonly Stream _w;
@@ -104,6 +148,19 @@ public static class PngWriter
                 _pos += toCopy;
                 offset += toCopy;
                 count -= toCopy;
+
+                if (_pos == _buffer.Length) FlushBuffer();
+            }
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            while (!buffer.IsEmpty)
+            {
+                int toCopy = Math.Min(buffer.Length, _buffer.Length - _pos);
+                buffer.Slice(0, toCopy).CopyTo(_buffer.AsSpan(_pos, toCopy));
+                _pos += toCopy;
+                buffer = buffer.Slice(toCopy);
 
                 if (_pos == _buffer.Length) FlushBuffer();
             }
@@ -141,18 +198,20 @@ public static class PngWriter
 
     private static void WriteChunk(Stream w, string type, ReadOnlySpan<byte> data)
     {
-        byte[] lenBuf = new byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(lenBuf, data.Length);
-        w.Write(lenBuf);
-
-        byte[] typeBuf = System.Text.Encoding.ASCII.GetBytes(type);
-        w.Write(typeBuf);
-
+        // Chunk header: 4-byte big-endian length + 4-byte ASCII type.
+        // Stack-allocated so IDAT streaming does not allocate per chunk.
+        Span<byte> header = stackalloc byte[8];
+        BinaryPrimitives.WriteInt32BigEndian(header.Slice(0, 4), data.Length);
+        header[4] = (byte)type[0];
+        header[5] = (byte)type[1];
+        header[6] = (byte)type[2];
+        header[7] = (byte)type[3];
+        w.Write(header);
         w.Write(data);
 
-        // CRC
-        uint crc = Crc32(typeBuf, data);
-        byte[] crcBuf = new byte[4];
+        // CRC covers the chunk type and data.
+        uint crc = Crc32(header.Slice(4, 4), data);
+        Span<byte> crcBuf = stackalloc byte[4];
         BinaryPrimitives.WriteUInt32BigEndian(crcBuf, crc);
         w.Write(crcBuf);
     }

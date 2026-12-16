@@ -246,7 +246,7 @@ public partial class Decoder
                     expectedRST++;
                     if (expectedRST == Const.rst7Marker + 1) expectedRST = Const.rst0Marker;
                     _bits = default;
-                    dc = new int[Const.maxComponents];
+                    Array.Clear(dc, 0, dc.Length);
                     _eobRun = 0;
                 }
             }

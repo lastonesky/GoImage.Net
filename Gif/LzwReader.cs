@@ -16,6 +16,8 @@ internal class LzwReader
     private const int FlushBuffer = 1 << MaxWidth;
 
     private readonly System.IO.Stream _src;
+    private readonly byte[] _srcBuf = new byte[1024];
+    private int _srcPos, _srcLen;
     private uint _bits;
     private int _nBits;
     private int _width;
@@ -212,7 +214,7 @@ internal class LzwReader
     {
         while (_nBits < _width)
         {
-            int b = _src.ReadByte();
+            int b = ReadSrcByte();
             if (b < 0)
                 throw new System.IO.EndOfStreamException();
             _bits |= (uint)((byte)b) << _nBits;
@@ -223,6 +225,21 @@ internal class LzwReader
         _bits >>= _width;
         _nBits -= _width;
         return code;
+    }
+
+    /// <summary>
+    /// Buffered byte source: one Read call fills up to 1024 bytes instead of
+    /// one virtual ReadByte call per input byte.
+    /// </summary>
+    private int ReadSrcByte()
+    {
+        if (_srcPos >= _srcLen)
+        {
+            _srcLen = _src.Read(_srcBuf, 0, _srcBuf.Length);
+            _srcPos = 0;
+            if (_srcLen <= 0) return -1;
+        }
+        return _srcBuf[_srcPos++];
     }
 
     public void Close()

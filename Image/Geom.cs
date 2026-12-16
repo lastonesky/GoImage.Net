@@ -1,7 +1,5 @@
 // Port of Go's image/geom.go (Point and Rectangle).
 
-using System.Numerics;
-
 namespace GoImage.Image;
 
 /// <summary>
@@ -178,10 +176,13 @@ public static class ImageMath
     public static int Mul3NonNeg(int x, int y, int z)
     {
         if (x < 0 || y < 0 || z < 0) return -1;
-        // Use BigInteger to check overflow
-        BigInteger result = (BigInteger)x * y * z;
-        if (result < 0 || result > int.MaxValue) return -1;
-        return (int)result;
+        if (x == 0 || y == 0 || z == 0) return 0;
+        // Staged long arithmetic detects int overflow without allocating a BigInteger.
+        long xy = (long)x * y;
+        if (xy > int.MaxValue) return -1;
+        long xyz = xy * z;
+        if (xyz > int.MaxValue) return -1;
+        return (int)xyz;
     }
 
     /// <summary>

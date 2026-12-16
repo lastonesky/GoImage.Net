@@ -142,3 +142,4 @@ node_modules/
 
 # AI Agents
 .reasonix/
+.workbuddy/

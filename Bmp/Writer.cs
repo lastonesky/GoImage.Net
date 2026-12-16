@@ -60,33 +60,38 @@ public static class BmpWriter
         }
     }
 
-    private static void EncodePaletted(Stream w, byte[] pix, int dx, int dy, int stride, int step)
+    private static void EncodePaletted(Stream w, byte[] pix, Rectangle b, int stride, int step)
     {
-        byte[] b = ArrayPool<byte>.Shared.Rent(step);
+        int dx = b.Dx();
+        byte[] buf = ArrayPool<byte>.Shared.Rent(step);
         try
         {
-            b.AsSpan(0, step).Clear();
-            for (int y = dy - 1; y >= 0; y--)
+            // Padding bytes stay zero for every row.
+            buf.AsSpan(0, step).Clear();
+            for (int y = b.Max.Y - 1; y >= b.Min.Y; y--)
             {
-                int min = y * stride;
-                pix.AsSpan(min, dx).CopyTo(b);
-                w.Write(b, 0, step);
+                int min = (y - b.Min.Y) * stride;
+                pix.AsSpan(min, dx).CopyTo(buf);
+                w.Write(buf, 0, step);
             }
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(b);
+            ArrayPool<byte>.Shared.Return(buf);
         }
     }
 
-    private static void EncodeRGBA(Stream w, Image.RGBA rgba, int dx, int dy, int step, bool opaque)
+    private static void EncodeRGBA(Stream w, Image.RGBA rgba, Rectangle b, int step, bool opaque)
     {
+        int dx = b.Dx();
         byte[] buf = ArrayPool<byte>.Shared.Rent(step);
         try
         {
             if (opaque)
             {
-                for (int y = dy - 1; y >= 0; y--)
+                // 24-bit rows are 4-byte aligned; clear so padding stays zero.
+                buf.AsSpan(0, step).Clear();
+                for (int y = b.Max.Y - 1; y >= b.Min.Y; y--)
                 {
                     var row = rgba.GetRowSpan(y);
                     int off = 0;
@@ -103,7 +108,7 @@ public static class BmpWriter
             }
             else
             {
-                for (int y = dy - 1; y >= 0; y--)
+                for (int y = b.Max.Y - 1; y >= b.Min.Y; y--)
                 {
                     var row = rgba.GetRowSpan(y);
                     int off = 0;
@@ -144,14 +149,16 @@ public static class BmpWriter
         }
     }
 
-    private static void EncodeNRGBA(Stream w, Image.NRGBA nrgba, int dx, int dy, int step, bool opaque)
+    private static void EncodeNRGBA(Stream w, Image.NRGBA nrgba, Rectangle b, int step, bool opaque)
     {
+        int dx = b.Dx();
         byte[] buf = ArrayPool<byte>.Shared.Rent(step);
         try
         {
             if (opaque)
             {
-                for (int y = dy - 1; y >= 0; y--)
+                buf.AsSpan(0, step).Clear();
+                for (int y = b.Max.Y - 1; y >= b.Min.Y; y--)
                 {
                     var row = nrgba.GetRowSpan(y);
                     int off = 0;
@@ -168,7 +175,7 @@ public static class BmpWriter
             }
             else
             {
-                for (int y = dy - 1; y >= 0; y--)
+                for (int y = b.Max.Y - 1; y >= b.Min.Y; y--)
                 {
                     var row = nrgba.GetRowSpan(y);
                     int off = 0;
@@ -191,9 +198,8 @@ public static class BmpWriter
         }
     }
 
-    private static void EncodeGeneric(Stream w, IImage m, int step)
+    private static void EncodeGeneric(Stream w, IImage m, Rectangle b, int step)
     {
-        var b = m.Bounds();
         byte[] buf = ArrayPool<byte>.Shared.Rent(step);
         try
         {
@@ -341,19 +347,19 @@ public static class BmpWriter
         switch (m)
         {
             case Image.Gray gray:
-                EncodePaletted(w, gray.Pix, d.X, d.Y, gray.Stride, step);
+                EncodePaletted(w, gray.Pix, b, gray.Stride, step);
                 break;
             case Paletted paletted:
-                EncodePaletted(w, paletted.Pix, d.X, d.Y, paletted.Stride, step);
+                EncodePaletted(w, paletted.Pix, b, paletted.Stride, step);
                 break;
             case Image.RGBA rgba:
-                EncodeRGBA(w, rgba, d.X, d.Y, step, opaque);
+                EncodeRGBA(w, rgba, b, step, opaque);
                 break;
             case Image.NRGBA nrgba:
-                EncodeNRGBA(w, nrgba, d.X, d.Y, step, opaque);
+                EncodeNRGBA(w, nrgba, b, step, opaque);
                 break;
             default:
-                EncodeGeneric(w, m, step);
+                EncodeGeneric(w, m, b, step);
                 break;
         }
     }

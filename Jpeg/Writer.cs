@@ -390,7 +390,7 @@ public class Encoder
     {
         fixed (int* pSrc0 = src0.Data, pSrc1 = src1.Data, pSrc2 = src2.Data, pSrc3 = src3.Data)
         {
-            int*[] srcArr = { pSrc0, pSrc1, pSrc2, pSrc3 };
+            int** srcArr = stackalloc int*[4] { pSrc0, pSrc1, pSrc2, pSrc3 };
             for (int i = 0; i < 4; i++)
             {
                 int dstOff = ((i & 2) << 4) | ((i & 1) << 2);

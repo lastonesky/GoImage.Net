@@ -346,7 +346,7 @@ internal class GifDecoder
             }
         }
 
-        var rect = Rect.New(left, top, left + imgWidth, imgHeight);
+        var rect = Rect.New(left, top, left + imgWidth, top + imgHeight);
         var m = Paletted.NewPaletted(rect, palette);
 
         // Read LZW minimum code size
@@ -380,25 +380,16 @@ internal class GifDecoder
 
         // Reset GCE fields for next frame
         _delayTime = 0;
+        _disposalMethod = 0;
         _hasTransparentIndex = false;
     }
 
     private void DecodeLZW(Paletted p, int litWidth)
     {
-        // Read data sub-blocks into a single stream
-        using var ms = new MemoryStream();
-        while (true)
-        {
-            int blockSize = _r.ReadByte();
-            if (blockSize <= 0) break;
-            byte[] block = new byte[blockSize];
-            _r.ReadExactly(block);
-            ms.Write(block);
-        }
-        ms.Position = 0;
-
-        // Decompress LZW data
-        var lzw = new LzwReader(ms, litWidth);
+        // Stream the frame's data sub-blocks directly instead of copying them
+        // into a MemoryStream first.
+        var blocks = new SubBlockStream(_r);
+        var lzw = new LzwReader(blocks, litWidth);
         int totalPixels = p.Pix.Length;
         int offset = 0;
 
@@ -408,6 +399,10 @@ internal class GifDecoder
             if (read <= 0) break;
             offset += read;
         }
+
+        // Consume the remainder of this frame's sub-blocks (including the
+        // zero-length terminator) so the next chunk is read from the right spot.
+        blocks.Drain();
     }
 
     /// <summary>
@@ -485,4 +480,122 @@ internal class GifDecoder
 
         m.Pix = nPix;
     }
+}
+
+/// <summary>
+/// Read-only stream view over GIF data sub-blocks. Presents the payloads of
+/// consecutive sub-blocks as one continuous stream, stopping at the
+/// zero-length terminator. Avoids buffering a whole compressed frame in memory.
+/// </summary>
+internal sealed class SubBlockStream : Stream
+{
+    private readonly Stream _r;
+    private readonly byte[] _block = new byte[255];
+    private int _blockPos;
+    private int _blockLen;
+    private bool _done;
+
+    public SubBlockStream(Stream r) => _r = r;
+
+    /// <summary>
+    /// Loads the next non-empty sub-block. Returns false at the terminator.
+    /// </summary>
+    private bool NextBlock()
+    {
+        if (_done) return false;
+        int n = _r.ReadByte();
+        if (n <= 0)
+        {
+            _done = true;
+            return false;
+        }
+        int off = 0;
+        while (off < n)
+        {
+            int read = _r.Read(_block, off, n - off);
+            if (read <= 0) throw new EndOfStreamException("gif: unexpected EOF");
+            off += read;
+        }
+        _blockPos = 0;
+        _blockLen = n;
+        return true;
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        int total = 0;
+        while (count > 0)
+        {
+            if (_blockPos >= _blockLen && !NextBlock()) break;
+            int n = Math.Min(count, _blockLen - _blockPos);
+            Buffer.BlockCopy(_block, _blockPos, buffer, offset, n);
+            _blockPos += n;
+            offset += n;
+            count -= n;
+            total += n;
+        }
+        return total;
+    }
+
+    public override int Read(Span<byte> buffer)
+    {
+        int total = 0;
+        while (!buffer.IsEmpty)
+        {
+            if (_blockPos >= _blockLen && !NextBlock()) break;
+            int n = Math.Min(buffer.Length, _blockLen - _blockPos);
+            _block.AsSpan(_blockPos, n).CopyTo(buffer);
+            _blockPos += n;
+            buffer = buffer.Slice(n);
+            total += n;
+        }
+        return total;
+    }
+
+    public override int ReadByte()
+    {
+        if (_blockPos >= _blockLen && !NextBlock()) return -1;
+        return _block[_blockPos++];
+    }
+
+    /// <summary>
+    /// Consumes all remaining sub-blocks of the current frame up to and
+    /// including the zero-length terminator.
+    /// </summary>
+    public void Drain()
+    {
+        _blockPos = 0;
+        _blockLen = 0;
+        if (_done) return;
+        while (true)
+        {
+            int n = _r.ReadByte();
+            if (n <= 0)
+            {
+                _done = true;
+                return;
+            }
+            int remaining = n;
+            while (remaining > 0)
+            {
+                int read = _r.Read(_block, 0, Math.Min(remaining, _block.Length));
+                if (read <= 0) throw new EndOfStreamException("gif: unexpected EOF");
+                remaining -= read;
+            }
+        }
+    }
+
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position
+    {
+        get => throw new NotSupportedException();
+        set => throw new NotSupportedException();
+    }
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

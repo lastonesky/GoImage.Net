@@ -139,42 +139,17 @@ public class YCbCr : IImage, IImage64
         if (r.Empty()) return new YCbCr(Array.Empty<byte>(), Array.Empty<byte>(), Array.Empty<byte>(),
             0, 0, YCbCrSubsampleRatio.YCbCrSubsampleRatio444, default);
 
-        var (w, h, cw, ch) = YCbCrSize(r, SubsampleRatio);
-        int yLen = h * YStride;
-        int cbLen = ch * CStride;
-        int crLen = ch * CStride;
+        // Sub-image view over the same backing buffer, like Go's YCbCr.SubImage.
+        // No pixels are copied; only the plane offsets and lengths are adjusted.
+        int y0 = YOffset(r.Min.X, r.Min.Y);
+        int y1 = YOffset(r.Max.X - 1, r.Max.Y - 1) + 1;
+        int c0 = COffset(r.Min.X, r.Min.Y);
+        int c1 = COffset(r.Max.X - 1, r.Max.Y - 1) + 1;
 
-        byte[] newBuf = new byte[yLen + cbLen + crLen];
-
-        // Copy Y plane - one row at a time
-        for (int y = 0; y < h; y++)
-        {
-            int srcOff = YOffset(r.Min.X, r.Min.Y + y);
-            Array.Copy(_buf, _yOff + srcOff, newBuf, y * YStride, YStride);
-        }
-
-        // Determine vertical subsampling factor for chroma
-        int vertSubSample = (SubsampleRatio == YCbCrSubsampleRatio.YCbCrSubsampleRatio420 ||
-                             SubsampleRatio == YCbCrSubsampleRatio.YCbCrSubsampleRatio440 ||
-                             SubsampleRatio == YCbCrSubsampleRatio.YCbCrSubsampleRatio410) ? 2 : 1;
-
-        // Copy Cb plane
-        for (int yc = 0; yc < ch; yc++)
-        {
-            int yy = r.Min.Y + yc * vertSubSample;
-            int srcOff = COffset(r.Min.X, yy);
-            Array.Copy(_buf, _cbOff + srcOff, newBuf, yLen + yc * CStride, CStride);
-        }
-
-        // Copy Cr plane
-        for (int yc = 0; yc < ch; yc++)
-        {
-            int yy = r.Min.Y + yc * vertSubSample;
-            int srcOff = COffset(r.Min.X, yy);
-            Array.Copy(_buf, _crOff + srcOff, newBuf, yLen + cbLen + yc * CStride, CStride);
-        }
-
-        return new YCbCr(newBuf, 0, yLen, yLen, cbLen, yLen + cbLen, crLen,
+        return new YCbCr(_buf,
+                         _yOff + y0, y1 - y0,
+                         _cbOff + c0, c1 - c0,
+                         _crOff + c0, c1 - c0,
                          YStride, CStride, SubsampleRatio, r);
     }
 

@@ -29,20 +29,26 @@ internal struct ImageFormat
 public static class ImageRegistry
 {
     private static readonly object _lock = new();
-    private static readonly List<ImageFormat> _formats = new();
+    // Copy-on-write snapshot: readers pick up the current array without locking.
+    private static volatile ImageFormat[] _formats = Array.Empty<ImageFormat>();
 
     public static void RegisterFormat(string name, string magic,
         Func<Stream, IImage?> decode, Func<Stream, Config> decodeConfig)
     {
+        var magicBytes = System.Text.Encoding.Latin1.GetBytes(magic);
         lock (_lock)
         {
-            _formats.Add(new ImageFormat
+            var old = _formats;
+            var next = new ImageFormat[old.Length + 1];
+            Array.Copy(old, next, old.Length);
+            next[^1] = new ImageFormat
             {
                 Name = name,
-                Magic = System.Text.Encoding.Latin1.GetBytes(magic),
+                Magic = magicBytes,
                 Decode = decode,
                 DecodeConfig = decodeConfig
-            });
+            };
+            _formats = next;
         }
     }
 
@@ -70,32 +76,49 @@ public static class ImageRegistry
 
     private static (ImageFormat, Stream) Sniff(Stream r)
     {
-        // If the stream supports seeking/peeking, use it; otherwise wrap with a buffered stream
-        Stream reader = r;
-        if (!r.CanSeek)
+        // Read the signature prefix once. For seekable streams we can rewind; for
+        // forward-only streams we replay the prefix through a wrapper so that the
+        // codec still sees the complete byte stream from offset 0.
+        var formats = _formats;
+        int maxMagic = 0;
+        foreach (var f in formats)
+            if (f.Magic.Length > maxMagic) maxMagic = f.Magic.Length;
+        if (formats.Length == 0 || maxMagic == 0) throw new ErrFormatException();
+
+        byte[] prefix = new byte[maxMagic];
+        int prefixLen = 0;
+        while (prefixLen < maxMagic)
         {
-            reader = new BufferedStream(r, 4096);
+            int n = r.Read(prefix, prefixLen, maxMagic - prefixLen);
+            if (n <= 0) break;
+            prefixLen += n;
         }
 
-        lock (_lock)
+        ImageFormat? found = null;
+        foreach (var f in formats)
         {
-            foreach (var f in _formats)
+            if (prefixLen >= f.Magic.Length && Match(f.Magic, prefix.AsSpan(0, f.Magic.Length)))
             {
-                var magicLen = f.Magic.Length;
-                var buf = new byte[magicLen];
-
-                long pos = reader.Position;
-                int n = reader.Read(buf, 0, magicLen);
-                reader.Position = pos;
-
-                if (n == magicLen && Match(f.Magic, buf))
-                    return (f, reader);
+                found = f;
+                break;
             }
         }
-        throw new ErrFormatException();
+        if (found == null) throw new ErrFormatException();
+
+        Stream reader;
+        if (r.CanSeek)
+        {
+            r.Position -= prefixLen;
+            reader = r;
+        }
+        else
+        {
+            reader = new PrefixStream(prefix, prefixLen, r);
+        }
+        return (found.Value, reader);
     }
 
-    private static bool Match(byte[] magic, byte[] data)
+    private static bool Match(byte[] magic, ReadOnlySpan<byte> data)
     {
         if (magic.Length != data.Length) return false;
         for (int i = 0; i < magic.Length; i++)
@@ -104,5 +127,74 @@ public static class ImageRegistry
             if (magic[i] != (byte)'?' && magic[i] != data[i]) return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// Serves a buffered prefix first, then continues from the underlying
+    /// forward-only stream. Used to sniff formats without seeking.
+    /// </summary>
+    private sealed class PrefixStream : Stream
+    {
+        private readonly byte[] _prefix;
+        private readonly Stream _inner;
+        private readonly int _prefixLen;
+        private int _prefixPos;
+
+        public PrefixStream(byte[] prefix, int prefixLen, Stream inner)
+        {
+            _prefix = prefix;
+            _prefixLen = prefixLen;
+            _inner = inner;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int total = 0;
+            if (_prefixPos < _prefixLen)
+            {
+                int n = Math.Min(count, _prefixLen - _prefixPos);
+                Buffer.BlockCopy(_prefix, _prefixPos, buffer, offset, n);
+                _prefixPos += n;
+                total += n;
+                offset += n;
+                count -= n;
+            }
+            if (count > 0)
+                total += _inner.Read(buffer, offset, count);
+            return total;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int total = 0;
+            if (_prefixPos < _prefixLen)
+            {
+                int n = Math.Min(buffer.Length, _prefixLen - _prefixPos);
+                _prefix.AsSpan(_prefixPos, n).CopyTo(buffer);
+                _prefixPos += n;
+                total += n;
+                buffer = buffer.Slice(n);
+            }
+            if (!buffer.IsEmpty)
+                total += _inner.Read(buffer);
+            return total;
+        }
+
+        public override int ReadByte() =>
+            _prefixPos < _prefixLen ? _prefix[_prefixPos++] : _inner.ReadByte();
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

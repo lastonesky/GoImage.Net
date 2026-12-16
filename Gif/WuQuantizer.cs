@@ -69,7 +69,10 @@ public class WuQuantizer
                 for (int dir = 0; dir < 3; dir++)
                 {
                     float score = FindCut(boxes[i], dir, out int pos);
-                    if (score > bestScore)
+                    // cutPos == -1 means no valid split exists for this axis:
+                    // FindCut returns a neutral score of 0. Accepting it would
+                    // create a box with lower bound 0 and crash Vol via Idx(-1).
+                    if (score > bestScore && pos >= 0)
                     {
                         bestScore = score;
                         bestBox = i;
