@@ -228,7 +228,8 @@ public static class BmpWriter
     /// </summary>
     public static void Encode(Stream w, IImage m)
     {
-        var d = m.Bounds().Size();
+        var b = m.Bounds();
+        var d = b.Size();
         if (d.X < 0 || d.Y < 0)
             throw new ArgumentException("bmp: negative bounds");
 
@@ -280,8 +281,8 @@ public static class BmpWriter
                     palette = new byte[1024];
                     for (int i = 0; i < paletted.Palette.Count && i < 256; i++)
                     {
-                        var (r, g, b, _) = paletted.Palette[i].GetRGBA();
-                        palette[i * 4 + 0] = (byte)(b >> 8);
+                        var (r, g, bb, _) = paletted.Palette[i].GetRGBA();
+                        palette[i * 4 + 0] = (byte)(bb >> 8);
                         palette[i * 4 + 1] = (byte)(g >> 8);
                         palette[i * 4 + 2] = (byte)(r >> 8);
                         palette[i * 4 + 3] = 0xFF;

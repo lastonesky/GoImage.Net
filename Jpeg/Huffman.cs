@@ -128,14 +128,14 @@ public partial class Decoder
             // Derive the LUT
             Array.Clear(h.Lut);
             uint x = 0, code = 0;
-            for (uint i = 0; i < Huffman.LutSize; i++)
+            for (int i = 0; i < Huffman.LutSize; i++)
             {
                 code <<= 1;
                 for (int j = 0; j < nCodes[i]; j++)
                 {
-                    byte bbase = (byte)(code << (7 - (int)i));
+                    byte bbase = (byte)(code << (7 - i));
                     ushort lutValue = (ushort)(((uint)h.Vals[x] << 8) | (uint)(2 + i));
-                    for (int k = 0; k < (1 << (7 - (int)i)); k++)
+                    for (int k = 0; k < (1 << (7 - i)); k++)
                     {
                         h.Lut[bbase | k] = lutValue;
                     }
